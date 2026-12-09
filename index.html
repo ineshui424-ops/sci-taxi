@@ -759,8 +759,8 @@
   <input type="file" id="bgm-file-input" accept="audio/*" class="hidden" onchange="handleMP3FileSelected(event)">
   <audio id="local-bgm-audio" loop preload="auto"></audio>
 
-  <!-- YouTube IFrame BGM (Visually hidden behind UI at z-index 2 & non-blocking so it never obstructs mobile HUD/touch) -->
-  <div id="yt-bgm-wrap" class="fixed top-0 left-0 w-40 h-24 pointer-events-none overflow-hidden" style="z-index: 2; opacity: 0.005;">
+  <!-- YouTube IFrame BGM (208x208 unoccluded at z-index 60 & non-blocking so browser/YouTube never auto-pause it) -->
+  <div id="yt-bgm-wrap" class="fixed top-0 left-0 pointer-events-none overflow-hidden" style="width: 208px; height: 208px; z-index: 60; opacity: 0.02;">
     <div id="yt-bgm-player"></div>
   </div>
 
@@ -847,6 +847,10 @@
     let authMusicEnabled = true;
     let ytFallbackTimer = null;
     let ytFallbackTimerMode = null;
+    let ytExpectedPause = false;
+    let ytAutoResumeCount = 0;
+    let ytAutoResumeTimer = null;
+    let ytLastLoadTime = 0;
     let ytErrorReason = '';
 
     let localMp3Url = null;
@@ -857,16 +861,18 @@
     function setYtWrapVisible(visible) {
       const ytWrap = document.getElementById('yt-bgm-wrap');
       if (!ytWrap) return;
-      // 保持在 UI 下層極微透明度且完全不阻擋觸控，避免手機/桌面出現遮擋視窗同時確保 YouTube 可正常出聲
-      ytWrap.style.zIndex = '2';
-      ytWrap.style.opacity = visible ? '0.005' : '0.002';
+      // 保持 >=200x200、不置於全屏遮罩之下，並維持微弱非零透明度與 pointer-events: none，防止 Chrome/Safari/YouTube 判定為隱藏框架而播幾秒後自動暫停
+      ytWrap.style.zIndex = '60';
+      ytWrap.style.opacity = visible ? '0.02' : '0.005';
       ytWrap.style.pointerEvents = 'none';
     }
 
     function openYouTubeExternalTab() {
       externalTabBgm = true;
       ytBgmActive = false;
+      ytExpectedPause = true;
       clearTimeout(ytFallbackTimer);
+      clearTimeout(ytAutoResumeTimer);
       if (ytPlayerReady && ytPlayer) {
         try { ytPlayer.pauseVideo(); } catch (_) {}
       }
@@ -961,8 +967,8 @@
 
         ytLoadedTrackMode = 'auth';
         ytPlayer = new window.YT.Player('yt-bgm-player', {
-          height: '96',
-          width: '176',
+          height: '208',
+          width: '208',
           videoId: AUTH_BGM_YOUTUBE_ID,
           playerVars: playerVars,
           events: {
@@ -972,17 +978,38 @@
             },
             onStateChange: function (event) {
               if (!window.YT || !window.YT.PlayerState) return;
+              const mode = getDesiredBgmMode();
               if (event.data === window.YT.PlayerState.PLAYING) {
                 ytBgmActive = true;
+                ytExpectedPause = false;
+                ytAutoResumeCount = 0;
                 ytBgmFailed = false;
                 ytBgmFailedByMode[ytLoadedTrackMode] = false;
                 clearTimeout(ytFallbackTimer);
+                clearTimeout(ytAutoResumeTimer);
                 ytFallbackTimer = null;
                 ytFallbackTimerMode = null;
                 updateBGMIndicator('youtube');
-                setYtWrapVisible(getDesiredBgmMode() !== 'none');
+                setYtWrapVisible(mode !== 'none');
+              } else if (event.data === window.YT.PlayerState.PAUSED || event.data === window.YT.PlayerState.CUED) {
+                ytBgmActive = false;
+                // 若非系統主動暫停且目前應播放背景音樂，自動嘗試恢復播放（應對瀏覽器/YouTube 偶發中斷）
+                if (!ytExpectedPause && mode !== 'none' && !localMp3Active && !externalTabBgm && !isMuted && document.visibilityState !== 'hidden' && ytAutoResumeCount < 3) {
+                  ytAutoResumeCount++;
+                  clearTimeout(ytAutoResumeTimer);
+                  ytAutoResumeTimer = setTimeout(() => {
+                    const curMode = getDesiredBgmMode();
+                    if (!ytExpectedPause && !ytBgmActive && curMode !== 'none' && ytPlayerReady && ytPlayer && !localMp3Active && !isMuted) {
+                      try {
+                        ytPlayer.unMute();
+                        ytPlayer.setVolume(curMode === 'auth' ? 18 : (isQuizOpen ? 3 : 24));
+                        ytPlayer.playVideo();
+                      } catch (_) {}
+                    }
+                  }, 220);
+                }
               } else if (event.data === window.YT.PlayerState.ENDED) {
-                const mode = getDesiredBgmMode();
+                ytBgmActive = false;
                 if (mode !== 'none' && ytPlayerReady && !localMp3Active) {
                   try {
                     ytPlayer.seekTo(mode === 'auth' ? AUTH_BGM_START_SEC : 0, true);
@@ -1091,6 +1118,7 @@
       // 1. 若用戶匯入了本機 MP3，遊戲中優先播本機 MP3（大廳靜音等進入賽道再開播）
       if (localMp3Active && localAudio && localMp3Url) {
         setYtWrapVisible(false);
+        ytExpectedPause = true;
         if (ytPlayerReady && ytPlayer) {
           try { ytPlayer.pauseVideo(); } catch (_) {}
         }
@@ -1125,16 +1153,19 @@
           }
 
           if (wantPlay) {
+            ytExpectedPause = false;
             if (ytLoadedTrackMode !== targetMode) {
               ytLoadedTrackMode = targetMode;
               ytBgmActive = false;
+              ytAutoResumeCount = 0;
+              ytLastLoadTime = Date.now();
               ytPlayer.loadVideoById({
                 videoId: targetMode === 'auth' ? AUTH_BGM_YOUTUBE_ID : BGM_YOUTUBE_ID,
                 startSeconds: targetMode === 'auth' ? AUTH_BGM_START_SEC : 0
               });
             } else {
               const pState = (typeof ytPlayer.getPlayerState === 'function') ? ytPlayer.getPlayerState() : -1;
-              if (pState !== 1) {
+              if (pState !== 1 && pState !== 3 && (Date.now() - ytLastLoadTime > 850)) {
                 ytPlayer.playVideo();
               }
             }
@@ -1149,9 +1180,11 @@
                   setYtWrapVisible(false);
                   updateBGMIndicator('fallback');
                 }
-              }, 5000);
+              }, 9000);
             }
           } else {
+            ytExpectedPause = true;
+            clearTimeout(ytAutoResumeTimer);
             ytPlayer.pauseVideo();
           }
         } catch (e) {
@@ -1172,7 +1205,7 @@
             setYtWrapVisible(false);
             updateBGMIndicator('fallback');
           }
-        }, 5000);
+        }, 9000);
       }
 
       if (isMuted) {
@@ -1194,7 +1227,6 @@
         if (audioCtx && audioCtx.state !== 'running') {
           audioCtx.resume().catch(() => {});
         }
-        syncBGMState();
         return;
       }
       try {
@@ -1564,6 +1596,7 @@
     let skyDomeGroup = null;
     let backdropGroup = null;
     let globalWaterGroup = null;
+    let harborFerrisWheel = null;
     let sunLight = null;
     let taxiUnderglowMat = null;
     let taxiHeadGlows = [];
@@ -1760,10 +1793,120 @@
         return new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, opacity: 0.34, depthWrite: false });
       }
 
+      function makeCanvasPanelMat(w, h, drawFn, opts) {
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        drawFn(ctx, w, h);
+        const tex = new THREE.CanvasTexture(c);
+        tex.anisotropy = 4;
+        const o = opts || {};
+        if (o.basic) {
+          return new THREE.MeshBasicMaterial({ map: tex });
+        }
+        return new THREE.MeshStandardMaterial({
+          map: tex,
+          emissiveMap: tex,
+          emissive: new THREE.Color(o.emissiveColor || 0xffffff),
+          emissiveIntensity: o.emissiveIntensity !== undefined ? o.emissiveIntensity : 0.42,
+          roughness: 0.35
+        });
+      }
+
+      const schoolEnFasciaMat = makeCanvasPanelMat(1024, 96, (ctx, w, h) => {
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(0, h - 6, w, 6);
+        ctx.font = '900 32px "Rubik", "Arial Black", sans-serif';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('LOK SIN TONG YOUNG KO HSIAO LIN SECONDARY SCHOOL', w - 28, h * 0.5);
+      }, { emissiveIntensity: 0.38 });
+
+      const schoolZhSignMat = makeCanvasPanelMat(512, 128, (ctx, w, h) => {
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = '#15803d';
+        ctx.fillRect(0, 0, w, 14);
+        ctx.fillRect(0, h - 10, w, 10);
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 48px "PingFang HK", "Microsoft JhengHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('樂善堂楊葛小琳中學', w / 2, h * 0.53);
+      }, { emissiveIntensity: 0.48 });
+
+      const schoolBannerMat = makeCanvasPanelMat(512, 128, (ctx, w, h) => {
+        ctx.fillStyle = '#fef9c3';
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = '#15803d';
+        ctx.lineWidth = 10;
+        ctx.strokeRect(5, 5, w - 10, h - 10);
+        ctx.fillStyle = '#14532d';
+        ctx.font = 'bold 34px "PingFang HK", "Microsoft JhengHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('樂善堂楊葛小琳中學', w / 2, 46);
+        ctx.fillStyle = '#b91c1c';
+        ctx.font = 'bold 24px "PingFang HK", "Microsoft JhengHei", sans-serif';
+        ctx.fillText('初中科學科 3D 樂高的士 起點站', w / 2, 92);
+      }, { emissiveIntensity: 0.38 });
+
+      const clockFaceMat = makeCanvasPanelMat(128, 128, (ctx, w, h) => {
+        ctx.fillStyle = '#fef3c7';
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 8;
+        ctx.beginPath(); ctx.arc(64, 64, 52, 0, Math.PI * 2); ctx.stroke();
+        ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.moveTo(64, 64); ctx.lineTo(64, 28); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(64, 64); ctx.lineTo(92, 74); ctx.stroke();
+      }, { emissiveColor: 0xfef3c7, emissiveIntensity: 0.65 });
+
+      const clockSignMat = makeCanvasPanelMat(256, 128, (ctx, w, h) => {
+        ctx.fillStyle = '#2b0d12';
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 8;
+        ctx.strokeRect(8, 8, w - 16, h - 16);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 40px "PingFang HK", "Microsoft JhengHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('尖沙咀鐘樓', w / 2, 50);
+        ctx.fillStyle = '#fde047';
+        ctx.font = 'bold 18px monospace';
+        ctx.fillText('TST CLOCK TOWER', w / 2, 94);
+      }, { emissiveIntensity: 0.92 });
+
+      const starFerrySignMat = makeCanvasPanelMat(256, 128, (ctx, w, h) => {
+        ctx.fillStyle = '#064e3b';
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 8;
+        ctx.strokeRect(8, 8, w - 16, h - 16);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 42px "PingFang HK", "Microsoft JhengHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('天星碼頭', w / 2, 48);
+        ctx.fillStyle = '#6ee7b7';
+        ctx.font = 'bold 18px monospace';
+        ctx.fillText('STAR FERRY PIER', w / 2, 94);
+      }, { emissiveIntensity: 0.92 });
+
       sharedAssets = {
         glowTex,
         skyTex,
         neonMaterials,
+        schoolEnFasciaMat,
+        schoolZhSignMat,
+        schoolBannerMat,
+        clockFaceMat,
+        clockSignMat,
+        starFerrySignMat,
         taxiRoofTex,
         plateTex,
         roadMat,
@@ -2026,45 +2169,187 @@
       skyDomeGroup.add(sunGlow);
       scene.add(skyDomeGroup);
 
-      // 2. Distant Harbour Skyline Ring (Visible around North / East / West turns!)
+      // 2. Real Victoria Harbour Skyline Ring (HK Island + Kowloon + Peaks in LEGO Neon Style)
       backdropGroup = new THREE.Group();
+      harborFerrisWheel = null;
       const ridgeMat = new THREE.MeshStandardMaterial({ color: 0x311042, roughness: 0.95 });
-      const towerMat = new THREE.MeshStandardMaterial({ color: 0x1e1b4b, roughness: 0.45, metalness: 0.35 });
+      const peakRidgeMat = new THREE.MeshStandardMaterial({ color: 0x3b1254, roughness: 0.92 });
+      const towerMat = new THREE.MeshStandardMaterial({ color: 0x1e1b4b, roughness: 0.42, metalness: 0.38 });
+      const bocGlassMat = new THREE.MeshStandardMaterial({ color: 0x0f2744, roughness: 0.28, metalness: 0.55 });
+      const ifcGlassMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.25, metalness: 0.6 });
+      const hkcecMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.35, metalness: 0.45 });
       const accentPink = new THREE.MeshBasicMaterial({ color: 0xf472b6 });
       const accentCyan = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
+      const accentGold = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+      const accentWhite = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
 
-      for (let i = 0; i < 20; i++) {
-        const ang = -Math.PI * 0.9 + (i / 19) * Math.PI * 1.8;
-        const dist = 260 + Math.random() * 55;
-        const px = Math.sin(ang) * dist;
-        const pz = -Math.cos(ang) * dist;
-        const peakH = 26 + Math.random() * 34;
-        const peak = new THREE.Mesh(new THREE.ConeGeometry(30 + Math.random() * 14, peakH, 5), ridgeMat);
-        peak.position.set(px, peakH / 2 - 4, pz);
+      function placeOnHarbourRing(obj, ang, dist, y) {
+        obj.position.set(Math.sin(ang) * dist, y || 0, -Math.cos(ang) * dist);
+        obj.rotation.y = -ang;
+        backdropGroup.add(obj);
+      }
+
+      // 2a. Hong Kong Island (Victoria Peak) & Kowloon (Lion Rock) Mountain Ridges
+      for (let i = 0; i < 22; i++) {
+        const ang = -Math.PI * 0.92 + (i / 21) * Math.PI * 1.84;
+        const dist = 278 + (i % 3) * 18;
+        const peakH = (i >= 5 && i <= 11) ? (38 + (i % 2) * 16) : (26 + (i % 3) * 10);
+        const peak = new THREE.Mesh(new THREE.ConeGeometry(34 + (i % 3) * 8, peakH, 5), peakRidgeMat);
+        peak.position.set(Math.sin(ang) * dist, peakH / 2 - 4, -Math.cos(ang) * dist);
         backdropGroup.add(peak);
       }
+      // Recognizable Lion Rock silhouette (North-East ridge)
+      const lionRock = new THREE.Group();
+      const lrBody = new THREE.Mesh(new THREE.BoxGeometry(58, 34, 24), ridgeMat);
+      lrBody.position.set(0, 14, 0);
+      const lrHead = new THREE.Mesh(new THREE.BoxGeometry(20, 48, 22), ridgeMat);
+      lrHead.position.set(-16, 21, 0);
+      const lrTail = new THREE.Mesh(new THREE.ConeGeometry(18, 32, 4), ridgeMat);
+      lrTail.position.set(22, 13, 0);
+      lionRock.add(lrBody, lrHead, lrTail);
+      placeOnHarbourRing(lionRock, 0.72, 295, -2);
 
-      for (let i = 0; i < 16; i++) {
-        const ang = -Math.PI * 0.85 + (i / 15) * Math.PI * 1.7;
-        const dist = 225 + (i % 2) * 18;
-        const tx = Math.sin(ang) * dist;
-        const tz = -Math.cos(ang) * dist;
-        const th = 42 + Math.floor(Math.random() * 48);
-        const tw = 12 + Math.random() * 8;
-        const tower = new THREE.Mesh(new THREE.BoxGeometry(tw, th, tw), towerMat);
-        tower.position.set(tx, th / 2 - 2, tz);
-        backdropGroup.add(tower);
-
-        const strip = new THREE.Mesh(new THREE.BoxGeometry(tw + 0.4, 1.4, tw + 0.4), i % 2 === 0 ? accentCyan : accentPink);
-        strip.position.set(tx, th - 4, tz);
-        backdropGroup.add(strip);
-
-        if (i % 3 === 0) {
-          const spire = new THREE.Mesh(new THREE.ConeGeometry(1.2, 16, 4), accentCyan);
-          spire.position.set(tx, th + 6, tz);
-          backdropGroup.add(spire);
-        }
+      // 2b. Bank of China Tower (中銀大廈 — tiered prisms + glowing cyan X-bracing + twin spires)
+      const bocTower = new THREE.Group();
+      [
+        { w: 15, h: 52, x: -4.2, z: -2.0 },
+        { w: 14, h: 74, x: 4.2, z: -1.0 },
+        { w: 13.5, h: 98, x: 0, z: 2.2 }
+      ].forEach(part => {
+        const shaft = new THREE.Mesh(new THREE.BoxGeometry(part.w, part.h, part.w * 0.8), bocGlassMat);
+        shaft.position.set(part.x, part.h / 2, part.z);
+        bocTower.add(shaft);
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(part.w + 0.4, 1.3, part.w * 0.8 + 0.4), accentCyan);
+        cap.position.set(part.x, part.h - 0.8, part.z);
+        bocTower.add(cap);
+      });
+      // Signature glowing X-bracing on the front face
+      for (let b = 0; b < 4; b++) {
+        const yMid = 16 + b * 17;
+        [-1, 1].forEach(tilt => {
+          const brace = new THREE.Mesh(new THREE.BoxGeometry(15.5, 0.8, 0.7), accentCyan);
+          brace.position.set(0, yMid, 7.6);
+          brace.rotation.z = tilt * 0.78;
+          bocTower.add(brace);
+        });
       }
+      [-3.0, 3.0].forEach(sx => {
+        const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.55, 22, 6), accentCyan);
+        spire.position.set(sx, 108, 2.2);
+        bocTower.add(spire);
+      });
+      placeOnHarbourRing(bocTower, -0.22, 212, -2);
+
+      // 2c. Two IFC (國金二期 — towering monolithic ribs + iconic stepped prong crown)
+      const ifcTower = new THREE.Group();
+      const ifcBase = new THREE.Mesh(new THREE.BoxGeometry(21, 96, 21), ifcGlassMat);
+      ifcBase.position.y = 48;
+      const ifcUpper = new THREE.Mesh(new THREE.BoxGeometry(17.5, 16, 17.5), ifcGlassMat);
+      ifcUpper.position.y = 104;
+      ifcTower.add(ifcBase, ifcUpper);
+      [-8.5, -3.0, 3.0, 8.5].forEach(rx => {
+        const rib = new THREE.Mesh(new THREE.BoxGeometry(0.75, 98, 0.8), accentWhite);
+        rib.position.set(rx, 50, 10.6);
+        ifcTower.add(rib);
+      });
+      // Crown prongs
+      [-6.8, -2.5, 2.5, 6.8].forEach((px, idx) => {
+        const ph = idx === 1 || idx === 2 ? 12 : 8;
+        const prong = new THREE.Mesh(new THREE.BoxGeometry(2.2, ph, 14), accentCyan);
+        prong.position.set(px, 112 + ph / 2, 0);
+        ifcTower.add(prong);
+      });
+      placeOnHarbourRing(ifcTower, -0.02, 220, -2);
+
+      // 2d. HKCEC (香港會議展覽中心 — sweeping three-tier curved gull-wing harbourfront roof)
+      const hkcec = new THREE.Group();
+      const hkcecBase = new THREE.Mesh(new THREE.BoxGeometry(44, 11, 20), hkcecMat);
+      hkcecBase.position.y = 5.5;
+      hkcec.add(hkcecBase);
+      [
+        { w: 46, y: 12.5, s: 1.0, col: accentCyan },
+        { w: 36, y: 16.0, s: 0.85, col: accentGold },
+        { w: 24, y: 19.2, s: 0.7, col: accentPink }
+      ].forEach(wing => {
+        const arch = new THREE.Mesh(new THREE.CylinderGeometry(wing.w * 0.5, wing.w * 0.52, 16 * wing.s, 14, 1, false, -Math.PI * 0.35, Math.PI * 0.7), hkcecMat);
+        arch.rotation.x = Math.PI / 2;
+        arch.scale.set(1, 0.24, 1);
+        arch.position.set(0, wing.y, 0);
+        hkcec.add(arch);
+        const trim = new THREE.Mesh(new THREE.BoxGeometry(wing.w * 0.88, 0.75, 0.9), wing.col);
+        trim.position.set(0, wing.y + 1.2, 8.2 * wing.s);
+        hkcec.add(trim);
+      });
+      placeOnHarbourRing(hkcec, -0.46, 178, -1);
+
+      // 2e. Hong Kong Observation Wheel (中環摩天輪 — animated neon wheel on waterfront)
+      const wheelGroup = new THREE.Group();
+      [-1, 1].forEach(leg => {
+        const strut = new THREE.Mesh(new THREE.BoxGeometry(1.4, 28, 1.4), towerMat);
+        strut.position.set(leg * 7, 13, 0);
+        strut.rotation.z = leg * 0.25;
+        wheelGroup.add(strut);
+      });
+      const wheelRotor = new THREE.Group();
+      wheelRotor.position.set(0, 26, 1.5);
+      const outerRim = new THREE.Mesh(new THREE.TorusGeometry(20, 0.75, 8, 32), accentPink);
+      const innerRim = new THREE.Mesh(new THREE.TorusGeometry(13.5, 0.45, 6, 24), accentCyan);
+      wheelRotor.add(outerRim, innerRim);
+      for (let s = 0; s < 8; s++) {
+        const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.45, 40, 0.45), accentWhite);
+        spoke.rotation.z = (s / 8) * Math.PI;
+        wheelRotor.add(spoke);
+      }
+      for (let g = 0; g < 12; g++) {
+        const ga = (g / 12) * Math.PI * 2;
+        const pod = new THREE.Mesh(new THREE.BoxGeometry(2.1, 2.2, 1.8), (g % 2 === 0) ? accentGold : accentCyan);
+        pod.position.set(Math.cos(ga) * 20, Math.sin(ga) * 20, 0);
+        wheelRotor.add(pod);
+      }
+      wheelGroup.add(wheelRotor);
+      harborFerrisWheel = wheelRotor;
+      placeOnHarbourRing(wheelGroup, -0.34, 168, -1);
+
+      // 2f. Central Plaza (triangular prism tower with golden spire) & ICC Kowloon (giant north-east monolith)
+      const centralPlaza = new THREE.Group();
+      const cpBody = new THREE.Mesh(new THREE.CylinderGeometry(8.5, 9.5, 84, 3), towerMat);
+      cpBody.position.y = 42;
+      const cpCrown = new THREE.Mesh(new THREE.ConeGeometry(7.2, 16, 3), accentGold);
+      cpCrown.position.y = 92;
+      const cpSpire = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.4, 16, 6), accentPink);
+      cpSpire.position.y = 104;
+      centralPlaza.add(cpBody, cpCrown, cpSpire);
+      placeOnHarbourRing(centralPlaza, 0.16, 222, -2);
+
+      const iccTower = new THREE.Group();
+      const iccBody = new THREE.Mesh(new THREE.BoxGeometry(23, 108, 22), bocGlassMat);
+      iccBody.position.y = 54;
+      const iccTopBand = new THREE.Mesh(new THREE.BoxGeometry(23.8, 3.0, 22.8), accentPink);
+      iccTopBand.position.y = 105;
+      const iccUpperBand = new THREE.Mesh(new THREE.BoxGeometry(23.8, 1.6, 22.8), accentCyan);
+      iccUpperBand.position.y = 92;
+      iccTower.add(iccBody, iccTopBand, iccUpperBand);
+      placeOnHarbourRing(iccTower, 0.56, 226, -2);
+
+      // 2g. Supporting Hong Kong harbourfront skyscrapers around remaining compass sectors
+      const extraAngles = [-1.45, -1.12, -0.82, -0.62, 0.34, 0.88, 1.22, 1.58, 2.05, 2.55, -2.55, -2.02];
+      extraAngles.forEach((ang, i) => {
+        const dist = 224 + (i % 2) * 18;
+        const th = 42 + (i % 4) * 13;
+        const tw = 12 + (i % 3) * 3;
+        const bGroup = new THREE.Group();
+        const tower = new THREE.Mesh(new THREE.BoxGeometry(tw, th, tw), towerMat);
+        tower.position.y = th / 2;
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(tw + 0.5, 1.5, tw + 0.5), i % 2 === 0 ? accentCyan : accentPink);
+        strip.position.y = th - 3.5;
+        bGroup.add(tower, strip);
+        if (i % 3 === 0) {
+          const spire = new THREE.Mesh(new THREE.ConeGeometry(1.1, 14, 4), accentGold);
+          spire.position.y = th + 7;
+          bGroup.add(spire);
+        }
+        placeOnHarbourRing(bGroup, ang, dist, -2);
+      });
       scene.add(backdropGroup);
 
       // 3. Global Victoria Harbour Water Plane (Follows camera seamlessly across turns/forks)
@@ -2724,7 +3009,21 @@
       const bSide = opts.buildingSide || (opts.buildings ? 'right' : 'none');
       if (bSide !== 'none') {
         const sign = bSide === 'left' ? -1 : 1;
+        const bPositions = [];
         for (let bz = zEnd + 10; bz < zStart - 6; bz += 19) {
+          bPositions.push(bz);
+        }
+        bPositions.forEach((bz, bIdx) => {
+          if (opts.landmarkType && bIdx === Math.floor(bPositions.length / 2)) {
+            const lm = opts.landmarkType === 'clockTower'
+              ? buildClockTowerLandmark()
+              : buildStarFerryLandmark();
+            lm.position.set(sign * 16.5, 0, bz);
+            if (sign < 0) lm.rotation.y = Math.PI;
+            group.add(lm);
+            return;
+          }
+
           const h = 13 + Math.floor(Math.random() * 18);
           const color = [0x1e293b, 0x312e81, 0x4c1d95, 0x831843, 0x0f172a, 0x164e63][Math.floor(Math.random() * 6)];
           const bldg = createLegoBrick(8.5, h, 13, color, 5, 3);
@@ -2746,8 +3045,200 @@
             signGlow.position.set(sign * 11.0, neon.position.y, bz);
             group.add(neon, signGlow);
           }
-        }
+        });
       }
+    }
+
+    // Faithful LEGO Campus of L.S.T. Young Ko Hsiao Lin Secondary School (樂善堂楊葛小琳中學) at Phase 1 Start
+    function buildSchoolCampusGroup() {
+      const assets = initSharedVisualAssets();
+      const campus = new THREE.Group();
+      const skyBlueMat = getSharedLegoBrickMat(0x8ecae6);
+      const whiteMat = getSharedLegoBrickMat(0xf8fafc);
+      const creamMat = getSharedLegoBrickMat(0xe2e8f0);
+      const grilleDarkMat = getSharedLegoBrickMat(0x1e293b);
+      const glassLitMat = assets.winMat;
+      const acWhiteMat = getSharedLegoBrickMat(0xcbd5e1);
+      const canopyGreenMat = getSharedLegoBrickMat(0x15803d);
+      const bushMat = getSharedLegoBrickMat(0x65a30d);
+      const hydrantRedMat = getSharedLegoBrickMat(0xdc2626);
+
+      // Span along right sidewalk (x >= 12.6, facing -X toward player & taxi)
+      const zCenter = -37;
+      const facadeLen = 38;
+
+      // 1. Recessed Powder Sky-Blue 6-Storey Classroom Core
+      const mainBody = new THREE.Mesh(new THREE.BoxGeometry(8.4, 15.6, facadeLen), skyBlueMat);
+      mainBody.position.set(18.6, 8.2, zCenter);
+      mainBody.castShadow = true;
+      mainBody.receiveShadow = true;
+      campus.add(mainBody);
+
+      // Central Open Stairwell Recess Cavity (distinctive vertical recess from photo)
+      const stairRecess = new THREE.Mesh(new THREE.BoxGeometry(1.4, 11.6, 3.8), grilleDarkMat);
+      stairRecess.position.set(14.5, 9.6, -42.5);
+      campus.add(stairRecess);
+
+      // 2. Signature Crisp White Vertical Structural Pillars & Horizontal Floor Spandrels
+      for (let pz = -18.5; pz >= -55.5; pz -= 6.15) {
+        const col = new THREE.Mesh(new THREE.BoxGeometry(0.95, 16.0, 0.72), whiteMat);
+        col.position.set(14.25, 8.4, pz);
+        campus.add(col);
+      }
+      [3.7, 6.1, 8.5, 10.9, 13.3].forEach(fy => {
+        const ledge = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.42, facadeLen + 0.3), whiteMat);
+        ledge.position.set(14.28, fy, zCenter);
+        campus.add(ledge);
+
+        // Classroom window strips + mini AC boxes along floors
+        [-21.6, -27.7, -33.8, -48.6, -53.2].forEach(wz => {
+          const win = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.15, 4.7), glassLitMat);
+          win.position.set(14.32, fy + 1.05, wz);
+          campus.add(win);
+          const ac = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.36, 0.65), acWhiteMat);
+          ac.position.set(14.12, fy + 0.42, wz + 1.5);
+          campus.add(ac);
+        });
+      });
+
+      // 3. Top White Parapet Fascia with Official English School Name
+      const topFascia = new THREE.Mesh(new THREE.BoxGeometry(1.15, 2.0, facadeLen + 0.4), whiteMat);
+      topFascia.position.set(14.25, 15.65, zCenter);
+      campus.add(topFascia);
+
+      const enSign = new THREE.Mesh(new THREE.PlaneGeometry(34.5, 1.85), assets.schoolEnFasciaMat);
+      enSign.rotation.y = -Math.PI / 2;
+      enSign.position.set(13.65, 15.65, zCenter);
+      campus.add(enSign);
+
+      // 4. Ground-Floor Cream Podium Canopy & Window Grilles
+      const podiumRoof = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.65, facadeLen + 0.8), creamMat);
+      podiumRoof.position.set(13.85, 3.45, zCenter);
+      campus.add(podiumRoof);
+
+      const groundGrille = new THREE.Mesh(new THREE.BoxGeometry(2.2, 3.1, 25.0), grilleDarkMat);
+      groundGrille.position.set(13.95, 1.6, -42.5);
+      campus.add(groundGrille);
+
+      // Ground-floor "中一入學 / 起點站" Notice Banner (echoing bottom-right of school photo)
+      const noticeBoard = new THREE.Mesh(new THREE.PlaneGeometry(6.8, 1.75), assets.schoolBannerMat);
+      noticeBoard.rotation.y = -Math.PI / 2;
+      noticeBoard.position.set(12.82, 1.65, -35.5);
+      campus.add(noticeBoard);
+
+      // 5. Main School Gate & Green Canopy + Chinese Name Signboard right beside Spawn (z = -25.5)
+      const gateLintel = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.35, 7.6), creamMat);
+      gateLintel.position.set(12.95, 3.85, -25.5);
+      campus.add(gateLintel);
+
+      const zhSign = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 1.25), assets.schoolZhSignMat);
+      zhSign.rotation.y = -Math.PI / 2;
+      zhSign.position.set(12.22, 3.85, -25.5);
+      campus.add(zhSign);
+
+      const greenAwning = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.28, 7.2), canopyGreenMat);
+      greenAwning.position.set(12.75, 2.95, -25.5);
+      greenAwning.rotation.z = 0.22;
+      campus.add(greenAwning);
+
+      // 6. Signature Arched Covered Walkway on Left Corner of Frontage (z = -17..-21)
+      const archRoof = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 1.6, 4.8, 12, 1, false, -Math.PI / 2, Math.PI), whiteMat);
+      archRoof.rotation.x = -Math.PI / 2;
+      archRoof.position.set(12.2, 2.35, -19.0);
+      campus.add(archRoof);
+      [-17.2, -20.8].forEach(az => {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.28, 2.6, 0.28), whiteMat);
+        post.position.set(12.0, 1.35, az);
+        campus.add(post);
+      });
+
+      // 7. Sidewalk Planter Boxes, Green Shrubs & Iconic HK Red Fire Hydrant
+      [-21.8, -29.8].forEach(pz => {
+        const box = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.65, 2.6), creamMat);
+        box.position.set(12.1, 0.72, pz);
+        const bush = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.9, 2.2), bushMat);
+        bush.position.set(12.1, 1.35, pz);
+        campus.add(box, bush);
+      });
+      const hydrant = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.85, 8), hydrantRedMat);
+      hydrant.position.set(12.35, 0.82, -41.5);
+      campus.add(hydrant);
+
+      return campus;
+    }
+
+    // Road-side HK Landmark #1: Tsim Sha Tsui Clock Tower (尖沙咀鐘樓 — LEGO Red-Brick & White Dome)
+    function buildClockTowerLandmark() {
+      const assets = initSharedVisualAssets();
+      const lm = new THREE.Group();
+      const redBrickMat = getSharedLegoBrickMat(0xb91c1c);
+      const whiteTrimMat = getSharedLegoBrickMat(0xf1f5f9);
+      const domeGoldMat = getSharedLegoBrickMat(0xfef08a);
+
+      const base = new THREE.Mesh(new THREE.BoxGeometry(6.8, 4.2, 6.8), whiteTrimMat);
+      base.position.y = 2.1;
+      const shaft = new THREE.Mesh(new THREE.BoxGeometry(5.2, 14.5, 5.2), redBrickMat);
+      shaft.position.y = 11.4;
+      const collar = new THREE.Mesh(new THREE.BoxGeometry(5.8, 2.8, 5.8), whiteTrimMat);
+      collar.position.y = 19.6;
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.5, 3.2, 8), whiteTrimMat);
+      drum.position.y = 22.6;
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(2.1, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55), domeGoldMat);
+      dome.position.y = 24.0;
+      const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.28, 3.2, 6), whiteTrimMat);
+      spire.position.y = 26.8;
+      lm.add(base, shaft, collar, drum, dome, spire);
+
+      // 4 glowing clock dials
+      [
+        { x: -2.95, z: 0, ry: -Math.PI / 2 },
+        { x: 2.95, z: 0, ry: Math.PI / 2 },
+        { x: 0, z: 2.95, ry: 0 },
+        { x: 0, z: -2.95, ry: Math.PI }
+      ].forEach(d => {
+        const dial = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 1.9), assets.clockFaceMat);
+        dial.position.set(d.x, 19.6, d.z);
+        dial.rotation.y = d.ry;
+        lm.add(dial);
+      });
+
+      const neon = new THREE.Mesh(new THREE.BoxGeometry(0.35, 2.0, 4.2), assets.clockSignMat);
+      neon.position.set(-4.2, 6.2, 0);
+      neon.rotation.y = Math.PI / 2;
+      lm.add(neon);
+      return lm;
+    }
+
+    // Road-side HK Landmark #2: Star Ferry Pier Arcade (天星碼頭維港拱廊)
+    function buildStarFerryLandmark() {
+      const assets = initSharedVisualAssets();
+      const lm = new THREE.Group();
+      const creamMat = getSharedLegoBrickMat(0xf1f5f9);
+      const emeraldMat = getSharedLegoBrickMat(0x047857);
+      const archDarkMat = getSharedLegoBrickMat(0x0f172a);
+
+      const lower = new THREE.Mesh(new THREE.BoxGeometry(7.2, 5.2, 13.5), creamMat);
+      lower.position.y = 2.6;
+      const midBand = new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.8, 13.9), emeraldMat);
+      midBand.position.y = 5.4;
+      const upper = new THREE.Mesh(new THREE.BoxGeometry(6.8, 4.6, 12.6), creamMat);
+      upper.position.y = 8.1;
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(7.2, 3.2, 4), emeraldMat);
+      roof.position.y = 12.0;
+      roof.rotation.y = Math.PI / 4;
+      lm.add(lower, midBand, upper, roof);
+
+      // 3 colonial ground-floor arch bays facing road
+      [-3.8, 0, 3.8].forEach(az => {
+        const arch = new THREE.Mesh(new THREE.BoxGeometry(0.3, 3.2, 2.3), archDarkMat);
+        arch.position.set(-3.65, 1.8, az);
+        lm.add(arch);
+      });
+
+      const sign = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.0, 0.35), assets.starFerrySignMat);
+      sign.position.set(-4.2, 6.8, 0);
+      lm.add(sign);
+      return lm;
     }
 
     function addCurvedRoadSlice(group, cx, cz, R, thetaStart, thetaLength, isRightCurve, opts) {
@@ -2949,7 +3440,17 @@
       };
 
       if (type === 'straight') {
-        addStraightRoadSlice(group, 0, -CHUNK_SIZE, { zebraZ: -CHUNK_SIZE + 5, palms: true, buildings: true, pedestrians: true });
+        const lmType = !isStartChunk ? (id % 4 === 2 ? 'clockTower' : (id % 4 === 0 ? 'starFerry' : null)) : null;
+        addStraightRoadSlice(group, 0, -CHUNK_SIZE, {
+          zebraZ: -CHUNK_SIZE + 5,
+          palms: true,
+          buildings: !isStartChunk,
+          landmarkType: lmType,
+          pedestrians: true
+        });
+        if (isStartChunk) {
+          group.add(buildSchoolCampusGroup());
+        }
         if (Math.random() < 0.55) {
           const boat = createLegoBoat();
           boat.position.set(-28 - Math.random() * 25, 0.1, -12 - Math.random() * 35);
@@ -3706,6 +4207,9 @@
         b.mesh.position.y = 0.08 + Math.sin(worldClock * 2 + b.phase) * 0.12;
         b.mesh.rotation.z = Math.sin(worldClock * 1.5 + b.phase) * 0.04;
       });
+      if (harborFerrisWheel) {
+        harborFerrisWheel.rotation.z -= 0.0045 * dt;
+      }
     }
 
     function updatePhase1PlayerLogic(dt) {
@@ -5848,24 +6352,38 @@
       initYouTubeBGM();
       updateAuthMusicButtonUI();
 
-      // Unlock lobby music on first user gesture anywhere in login or chapter selection screen (required by browser autoplay policy)
-      const unlockLobbyAudio = (ev) => {
+      // Unlock / auto-recover BGM on trusted user gestures (supports iOS touchend/click as well as pointerdown/keydown)
+      const unlockOrRecoverAudio = (ev) => {
         if (ev && ev.target && typeof ev.target.closest === 'function' && ev.target.closest('#auth-bgm-toggle-btn')) return;
+        const desiredMode = getDesiredBgmMode();
         const authModal = document.getElementById('auth-modal');
         const chapterModal = document.getElementById('chapter-modal');
         const inLobby = (authModal && !authModal.classList.contains('hidden')) ||
                         (chapterModal && !chapterModal.classList.contains('hidden'));
-        if (!inLobby) return;
-        if (!authMusicUnlocked) {
+        if (inLobby && !authMusicUnlocked) {
           authMusicUnlocked = true;
           initYouTubeBGM();
           syncBGMState();
-        } else if (authMusicEnabled && ytPlayerReady && ytPlayer && !ytBgmActive && !ytBgmFailedByMode.auth) {
+          return;
+        }
+        if (desiredMode !== 'none' && ytPlayerReady && ytPlayer && !ytBgmActive && !ytBgmFailedByMode[desiredMode] && !localMp3Active && !externalTabBgm && !isMuted) {
+          ytAutoResumeCount = 0;
           syncBGMState();
         }
       };
-      document.addEventListener('pointerdown', unlockLobbyAudio, { passive: true });
-      document.addEventListener('keydown', unlockLobbyAudio, { passive: true });
+      document.addEventListener('touchend', unlockOrRecoverAudio, { passive: true });
+      document.addEventListener('click', unlockOrRecoverAudio, { passive: true });
+      document.addEventListener('pointerdown', unlockOrRecoverAudio, { passive: true });
+      document.addEventListener('keydown', unlockOrRecoverAudio, { passive: true });
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          const desiredMode = getDesiredBgmMode();
+          if (desiredMode !== 'none' && !isMuted) {
+            ytAutoResumeCount = 0;
+            syncBGMState();
+          }
+        }
+      });
     });
   </script>
 </body>
