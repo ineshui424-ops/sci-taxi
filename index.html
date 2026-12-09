@@ -446,7 +446,7 @@
               <button type="button" id="auth-bgm-toggle-btn" onclick="toggleAuthMusic(event)" title="切換登入畫面背景音樂" class="bg-slate-800/90 hover:bg-slate-700 text-cyan-200 border border-slate-600 px-2.5 py-1.5 rounded-lg font-bold transition cursor-pointer">🔊 音樂：開</button>
             </div>
             <span class="desktop-only-inline text-slate-400 text-[11px]">操作：WASD / 方向鍵 / E 上車</span>
-            <span class="touch-only-inline text-slate-400 text-[11px]">📱 單手拖動虛擬搖桿即可駕駛</span>
+            <span class="touch-only-inline text-slate-400 text-[11px]">📱 輕點左右半邊螢幕或左右滑動即可換線</span>
           </div>
 
           <!-- iOS Safari Fullscreen / Hide Toolbar Helper Banner -->
@@ -516,18 +516,8 @@
     <!-- 3. ARCADE HUD OVERLAY -->
     <div id="hud-container" class="hidden absolute inset-0 pointer-events-none hud-safe flex flex-col justify-between overflow-hidden">
 
-      <!-- Fullscreen Dynamic Touch Joystick Capture Layer (sits behind HUD buttons, activates on press anywhere) -->
+      <!-- Fullscreen Invisible Touch Gesture Capture Layer (Tap Left/Right or Swipe to steer; sits behind HUD buttons) -->
       <div id="touch-joystick-zone" class="absolute inset-0 z-10 pointer-events-auto" style="touch-action: none;"></div>
-
-      <!-- Floating Dynamic Joystick Visual (Hidden until screen is pressed) -->
-      <div id="floating-joystick" class="fixed pointer-events-none hidden z-30" style="transform: translate(-50%, -50%);">
-        <div id="joystick-ring" class="w-32 h-32 rounded-full border-2 border-pink-400/85 bg-slate-950/45 backdrop-blur-sm shadow-[0_0_24px_rgba(236,72,153,0.45)] flex items-center justify-center relative transition-transform duration-75">
-          <div class="absolute inset-2.5 rounded-full border border-white/15"></div>
-          <span class="absolute left-2 text-[11px] font-black text-white/30 select-none">‹</span>
-          <span class="absolute right-2 text-[11px] font-black text-white/30 select-none">›</span>
-          <div id="joystick-knob" class="w-12 h-12 rounded-full bg-gradient-to-br from-yellow-300 via-pink-500 to-purple-600 border-2 border-white shadow-[0_4px_12px_rgba(0,0,0,0.6)] will-change-transform"></div>
-        </div>
-      </div>
 
       <!-- Top HUD Row -->
       <div class="relative z-20 flex justify-between items-start gap-2 pointer-events-none">
@@ -606,7 +596,7 @@
         </button>
 
         <div id="controls-tip" class="bg-slate-900/80 text-slate-200 border border-slate-600 px-4 py-1.5 rounded-full text-[11px] sm:text-xs font-medium hidden">
-          操作提示：按住屏幕拖動搖桿即可加速與切換車道（或使用鍵盤 WASD）
+          操作提示：輕點左右半邊螢幕或左右滑動換線（自動油門前進）
         </div>
       </div>
 
@@ -3321,10 +3311,12 @@
       legoPedestrians = [];
     }
 
-    /* Controls & Dynamic Floating Joystick */
+    /* Controls & Invisible Tap/Swipe Gesture Steering + Auto-Cruise */
     const joystickState = {
       active: false,
       pointerId: null,
+      startX: 0,
+      startY: 0,
       originX: 0,
       originY: 0,
       steerAnchorX: 0,
@@ -3332,6 +3324,11 @@
       steerDirTrend: 0,
       steerPeakX: 0,
       lastLaneChangeTime: 0,
+      swipedInGesture: false,
+      gestureBraking: false,
+      gestureBoosting: false,
+      autoWalkToTaxi: false,
+      touchDriveMode: false,
       throttle: 0,
       vecX: 0,
       vecY: 0
@@ -3346,40 +3343,36 @@
     }
 
     function pulseJoystickFeedback() {
-      const ring = document.getElementById('joystick-ring');
-      if (!ring) return;
-      ring.style.transform = 'scale(1.07)';
-      ring.style.borderColor = '#facc15';
-      clearTimeout(ring._pulseTimer);
-      ring._pulseTimer = setTimeout(() => {
-        ring.style.transform = 'scale(1)';
-        ring.style.borderColor = '';
-      }, 90);
+      // Visual joystick ring removed for unobstructed view; haptic & sound provide lane feedback.
     }
 
     function resetFloatingJoystick() {
       joystickState.active = false;
       joystickState.pointerId = null;
       joystickState.steerDirTrend = 0;
+      joystickState.swipedInGesture = false;
+      joystickState.gestureBraking = false;
+      joystickState.gestureBoosting = false;
+      joystickState.autoWalkToTaxi = false;
       joystickState.throttle = 0;
       joystickState.vecX = 0;
       joystickState.vecY = 0;
       keys.w = false;
       keys.s = false;
-      const el = document.getElementById('floating-joystick');
-      const knob = document.getElementById('joystick-knob');
-      if (el) el.classList.add('hidden');
-      if (knob) {
-        knob.style.transform = 'translate3d(0px, 0px, 0)';
-      }
     }
 
     function setupControls() {
       if (window._controlsSetupDone) return;
       window._controlsSetupDone = true;
 
-      if ('ontouchstart' in window || navigator.maxTouchPoints > 0) {
+      const isCoarsePointer = Boolean(
+        (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
+        'ontouchstart' in window ||
+        navigator.maxTouchPoints > 0
+      );
+      if (isCoarsePointer) {
         document.body.classList.add('is-touch-device');
+        joystickState.touchDriveMode = true;
       }
 
       window.addEventListener('keydown', (e) => {
@@ -3400,13 +3393,17 @@
           return;
         }
 
-        if (k === 'w' || k === 'arrowup') keys.w = true;
-        if (k === 's' || k === 'arrowdown') keys.s = true;
+        if (k === 'w' || k === 'arrowup') { keys.w = true; joystickState.touchDriveMode = false; joystickState.autoWalkToTaxi = false; }
+        if (k === 's' || k === 'arrowdown') { keys.s = true; joystickState.touchDriveMode = false; joystickState.autoWalkToTaxi = false; }
         if (k === 'a' || k === 'arrowleft') {
+          joystickState.touchDriveMode = false;
+          joystickState.autoWalkToTaxi = false;
           if (!keys.a) triggerLaneChange(-1);
           keys.a = true;
         }
         if (k === 'd' || k === 'arrowright') {
+          joystickState.touchDriveMode = false;
+          joystickState.autoWalkToTaxi = false;
           if (!keys.d) triggerLaneChange(1);
           keys.d = true;
         }
@@ -3425,19 +3422,22 @@
         if (k === 'e' || k === ' ') keys.space = false;
       });
 
-      // Dynamic Floating Virtual Joystick on #touch-joystick-zone
+      // Fullscreen Invisible Touch Gesture Controls on #touch-joystick-zone
+      // - Phase 1 (Walk): Invisible 360° drag OR single tap to auto-walk & board taxi
+      // - Phase 2 (Drive): Auto-cruise + Tap Left/Right half OR Swipe Left/Right to change lane; Swipe Up boost / Swipe Down brake
       const zone = document.getElementById('touch-joystick-zone');
-      const joyEl = document.getElementById('floating-joystick');
-      const knobEl = document.getElementById('joystick-knob');
-      const MAX_R = 52;
-      const LANE_SWIPE_PX = 28;
-      const LANE_COOLDOWN_MS = 125;
+      const DRAG_MAX_R = 46;
+      const TAP_MAX_DIST_PX = 18;
+      const LANE_SWIPE_PX = 24;
+      const LANE_COOLDOWN_MS = 115;
       const REVERSAL_RESET_PX = 10;
 
-      if (zone && joyEl && knobEl) {
+      if (zone) {
         zone.addEventListener('pointerdown', (ev) => {
+          if (ev.pointerType === 'mouse' && !document.body.classList.contains('is-touch-device')) return;
           if (ev.pointerType === 'touch') {
             document.body.classList.add('is-touch-device');
+            joystickState.touchDriveMode = true;
           }
           if (audioCtx && audioCtx.state !== 'running') {
             audioCtx.resume().catch(() => {});
@@ -3448,27 +3448,22 @@
           ev.preventDefault();
           try { zone.setPointerCapture(ev.pointerId); } catch (_) {}
 
-          const pad = 64;
-          const clampedX = Math.max(pad, Math.min(window.innerWidth - pad, ev.clientX));
-          const clampedY = Math.max(pad, Math.min(window.innerHeight - pad, ev.clientY));
-
           joystickState.active = true;
           joystickState.pointerId = ev.pointerId;
-          joystickState.originX = clampedX;
-          joystickState.originY = clampedY;
+          joystickState.startX = ev.clientX;
+          joystickState.startY = ev.clientY;
+          joystickState.originX = ev.clientX;
+          joystickState.originY = ev.clientY;
           joystickState.steerAnchorX = ev.clientX;
           joystickState.lastMoveX = ev.clientX;
           joystickState.steerDirTrend = 0;
           joystickState.steerPeakX = ev.clientX;
-          joystickState.throttle = 0.72;
+          joystickState.swipedInGesture = false;
+          joystickState.gestureBraking = false;
+          joystickState.gestureBoosting = false;
+          joystickState.throttle = 0.82;
           joystickState.vecX = 0;
           joystickState.vecY = 0;
-
-          joyEl.style.left = clampedX + 'px';
-          joyEl.style.top = clampedY + 'px';
-          knobEl.style.transition = 'none';
-          knobEl.style.transform = 'translate3d(0px, 0px, 0)';
-          joyEl.classList.remove('hidden');
 
           if (gamePhase === 2) {
             keys.s = false;
@@ -3483,43 +3478,48 @@
           }
 
           ev.preventDefault();
-          let rawDx = ev.clientX - joystickState.originX;
-          let rawDy = ev.clientY - joystickState.originY;
-          const dist = Math.hypot(rawDx, rawDy);
-          let dx = rawDx;
-          let dy = rawDy;
+          const totalDx = ev.clientX - joystickState.startX;
+          const totalDy = ev.clientY - joystickState.startY;
 
-          // 超出外圈時啟用跟指浮動底座，避免手指滑太遠後反向難回頭
-          if (dist > MAX_R) {
-            const scale = MAX_R / dist;
-            dx = rawDx * scale;
-            dy = rawDy * scale;
-            const followPad = 48;
-            joystickState.originX = Math.max(followPad, Math.min(window.innerWidth - followPad, joystickState.originX + (rawDx - dx)));
-            joystickState.originY = Math.max(followPad, Math.min(window.innerHeight - followPad, joystickState.originY + (rawDy - dy)));
-            joyEl.style.left = joystickState.originX + 'px';
-            joyEl.style.top = joystickState.originY + 'px';
+          if (gamePhase === 1) {
+            if (Math.hypot(totalDx, totalDy) > 10) {
+              joystickState.autoWalkToTaxi = false;
+            }
+            const dist = Math.hypot(totalDx, totalDy);
+            let dx = totalDx;
+            let dy = totalDy;
+            if (dist > DRAG_MAX_R) {
+              const scale = DRAG_MAX_R / dist;
+              dx = totalDx * scale;
+              dy = totalDy * scale;
+            }
+            joystickState.vecX = dx / DRAG_MAX_R;
+            joystickState.vecY = dy / DRAG_MAX_R;
+            return;
           }
 
-          knobEl.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
-          joystickState.vecX = dx / MAX_R;
-          joystickState.vecY = dy / MAX_R;
-
           if (gamePhase === 2) {
-            // 中間輕觸巡航 (72%)，上推加速至 100%，下拉明顯煞車
-            if (dy > 26) {
+            // Vertical gesture: Swipe Up to boost (100%), Swipe Down to brake while held
+            if (totalDy > 34 && Math.abs(totalDy) > Math.abs(totalDx) * 1.15) {
+              joystickState.gestureBraking = true;
+              joystickState.gestureBoosting = false;
               joystickState.throttle = 0;
+              joystickState.swipedInGesture = true;
               keys.s = true;
-            } else if (dy < -14) {
-              const pushRatio = Math.min(1, (-dy - 14) / (MAX_R - 14));
-              joystickState.throttle = 0.72 + 0.28 * pushRatio;
+            } else if (totalDy < -26 && Math.abs(totalDy) > Math.abs(totalDx) * 1.15) {
+              joystickState.gestureBraking = false;
+              joystickState.gestureBoosting = true;
+              joystickState.throttle = 1.0;
+              joystickState.swipedInGesture = true;
               keys.s = false;
             } else {
-              joystickState.throttle = 0.72;
+              joystickState.gestureBraking = false;
+              joystickState.gestureBoosting = false;
+              joystickState.throttle = 0.82;
               keys.s = false;
             }
 
-            // 反向折返即時重置起點，消除回拉空窗；28px 脆感切線 + 125ms 防誤觸雙跳
+            // Horizontal Swipe Lane Change (with instant reversal reset)
             const stepDx = ev.clientX - joystickState.lastMoveX;
             joystickState.lastMoveX = ev.clientX;
             if (Math.abs(stepDx) > 0.5) {
@@ -3542,6 +3542,7 @@
             const steerDelta = ev.clientX - joystickState.steerAnchorX;
             if (Math.abs(steerDelta) >= LANE_SWIPE_PX && (nowMs - joystickState.lastLaneChangeTime >= LANE_COOLDOWN_MS)) {
               triggerLaneChange(steerDelta < 0 ? -1 : 1);
+              joystickState.swipedInGesture = true;
               joystickState.lastLaneChangeTime = nowMs;
               joystickState.steerAnchorX = ev.clientX;
               joystickState.steerPeakX = ev.clientX;
@@ -3551,10 +3552,32 @@
 
         const endJoy = (ev) => {
           if (!joystickState.active || ev.pointerId !== joystickState.pointerId) return;
+          const movedDist = Math.hypot(ev.clientX - joystickState.startX, ev.clientY - joystickState.startY);
+          const wasTap = !joystickState.swipedInGesture && movedDist < TAP_MAX_DIST_PX;
+
+          if (wasTap && !isGamePaused && !isQuizOpen) {
+            if (gamePhase === 1) {
+              const distToTaxi = Math.hypot(playerPos.x - taxiPhysics.x, playerPos.z - taxiPhysics.z);
+              if (distToTaxi < 4.8) {
+                handleActionTrigger();
+              } else {
+                joystickState.autoWalkToTaxi = true;
+              }
+            } else if (gamePhase === 2) {
+              const laneDir = ev.clientX < (window.innerWidth * 0.5) ? -1 : 1;
+              triggerLaneChange(laneDir);
+            }
+          }
+
+          const keepAutoWalk = joystickState.autoWalkToTaxi;
           resetFloatingJoystick();
+          joystickState.autoWalkToTaxi = keepAutoWalk;
         };
         zone.addEventListener('pointerup', endJoy);
-        zone.addEventListener('pointercancel', endJoy);
+        zone.addEventListener('pointercancel', (ev) => {
+          if (!joystickState.active || ev.pointerId !== joystickState.pointerId) return;
+          resetFloatingJoystick();
+        });
       }
 
       // Brake & Action buttons
@@ -3693,12 +3716,23 @@
       if (keys.a) dx -= speed;
       if (keys.d) dx += speed;
 
-      // Dynamic Virtual Joystick 360-degree analog support with comfortable deadzone
+      // Invisible touch drag 360-degree analog support OR single-tap auto-walk to taxi
       const joyMag = Math.hypot(joystickState.vecX, joystickState.vecY);
       if (joystickState.active && joyMag > 0.22) {
         const scaledMag = (joyMag - 0.22) / 0.78;
         dx += (joystickState.vecX / joyMag) * scaledMag * speed;
         dz += (joystickState.vecY / joyMag) * scaledMag * speed;
+      } else if (joystickState.autoWalkToTaxi && !keys.w && !keys.s && !keys.a && !keys.d) {
+        const toTaxiX = taxiPhysics.x - playerPos.x;
+        const toTaxiZ = taxiPhysics.z - playerPos.z;
+        const distToTaxi = Math.hypot(toTaxiX, toTaxiZ);
+        if (distToTaxi < 3.8) {
+          joystickState.autoWalkToTaxi = false;
+          transitionToPhase2();
+          return;
+        }
+        dx += (toTaxiX / distToTaxi) * speed * 1.15;
+        dz += (toTaxiZ / distToTaxi) * speed * 1.15;
       }
 
       const moving = Math.hypot(dx, dz) > 0.001;
@@ -3819,7 +3853,8 @@
           legoTaxiGroup.visible = true;
         }
 
-        const effectiveThrottle = keys.w ? 1.0 : (joystickState.active && !keys.s ? joystickState.throttle : 0);
+        const touchCruise = joystickState.touchDriveMode ? 1.0 : 0;
+        const effectiveThrottle = keys.w ? 1.0 : (!keys.s && !joystickState.gestureBraking ? touchCruise : 0);
 
         if (keys.s) {
           taxiPhysics.speed = Math.max(-0.08, taxiPhysics.speed - accel * 1.8);
@@ -4778,8 +4813,18 @@
       document.getElementById('btn-action').classList.add('hidden');
       const brakeBtn = document.getElementById('btn-brake');
       if (brakeBtn) brakeBtn.classList.remove('hidden');
-      document.getElementById('phase-badge').textContent = '階段二：積木軌道跳表競速 (A/D 換線)';
-      document.getElementById('phase-badge').className = 'mt-1 text-[11px] px-2.5 py-1 bg-amber-500 rounded-lg text-black inline-block font-bold shadow-md animate-pulse';
+      const isTouchCtrl = joystickState.touchDriveMode || document.body.classList.contains('is-touch-device');
+      const phaseBadgeEl = document.getElementById('phase-badge');
+      const controlsTipEl = document.getElementById('controls-tip');
+      if (phaseBadgeEl) {
+        phaseBadgeEl.textContent = isTouchCtrl ? '階段二：左右輕點 / 滑動換線競速' : '階段二：積木軌道跳表競速 (A/D 換線)';
+        phaseBadgeEl.className = 'hud-phase-badge mt-1 text-[11px] px-2.5 py-1 bg-amber-500 rounded-lg text-black inline-block font-bold shadow-md animate-pulse';
+      }
+      if (controlsTipEl) {
+        controlsTipEl.textContent = isTouchCtrl
+          ? '操作提示：輕點左右半邊螢幕或左右滑動換線（自動巡航前進・點右下可煞車）'
+          : '操作提示：按住 W 加速・A/D 換線・S 煞車';
+      }
 
       // Give initial kick of speed + controls hint
       taxiPhysics.speed = 0.25;
