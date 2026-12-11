@@ -423,8 +423,9 @@
               </div>
               <div>
                 <label class="block text-[11px] sm:text-xs font-bold text-pink-300 uppercase mb-1 tracking-wider">班別及真實姓名 (Class &amp; Name)</label>
-                <input type="text" id="input-name" required maxlength="24" placeholder="例：1A05 陳大文（班別＋姓名）" class="crazy-input w-full rounded-xl px-3 sm:px-4 py-2 sm:py-2.5 text-base sm:text-sm">
-                <p class="auth-name-hint text-[11px] text-slate-400 mt-1 leading-tight">💡 請填「班別學號＋真實姓名」，方便老師於成績及錯題系統識別</p>
+                <input type="text" id="input-name" maxlength="24" placeholder="名單內將自動套入（未設時必填）" class="crazy-input w-full rounded-xl px-3 sm:px-4 py-2 sm:py-2.5 text-base sm:text-sm">
+                <span id="name-error" class="text-xs text-red-400 font-semibold hidden mt-1 block">請輸入班別及真實姓名（名單尚未預設姓名）</span>
+                <p class="auth-name-hint text-[11px] text-slate-400 mt-1 leading-tight">💡 在授權名單內將自動套入班別姓名（老師帳號可遊玩且不上榜）</p>
               </div>
               <div class="auth-lang-row flex items-center justify-between gap-2 bg-slate-900/80 border border-slate-700/90 rounded-xl px-3 py-2">
                 <span class="text-xs font-bold text-cyan-300 shrink-0">🌐 題庫語言</span>
@@ -433,14 +434,14 @@
                   <button type="button" id="auth-lang-en" onclick="setQuestionLang('en')" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 border border-slate-600 hover:bg-slate-700 cursor-pointer transition">English</button>
                 </div>
               </div>
-              <button type="submit" class="crazy-btn w-full text-base sm:text-xl lg:text-2xl py-2.5 sm:py-3 px-3 sm:px-4 rounded-xl transition tracking-wide uppercase mt-1 whitespace-nowrap">
+              <button type="submit" id="auth-submit-btn" class="crazy-btn w-full text-base sm:text-xl lg:text-2xl py-2.5 sm:py-3 px-3 sm:px-4 rounded-xl transition tracking-wide uppercase mt-1 whitespace-nowrap">
                 START GAME 踩油門出發 🚖💨
               </button>
             </form>
 
           <div class="auth-utility-bar mt-3 sm:mt-4 pt-2.5 sm:pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
-              <button type="button" id="demo-play-btn" onclick="startDemoPlay()" title="朋友試玩 / Demo 模式（不上榜・免校內電郵）" class="bg-cyan-950/90 hover:bg-cyan-800 text-cyan-200 border border-cyan-400/70 px-2.5 sm:px-3 py-1.5 rounded-lg font-bold transition cursor-pointer">⚡ Demo</button>
+              <button type="button" id="demo-play-btn" onclick="openDemoPwdModal()" title="朋友試玩 / Demo 模式（需專用密碼・不上榜）" class="bg-cyan-950/90 hover:bg-cyan-800 text-cyan-200 border border-cyan-400/70 px-2.5 sm:px-3 py-1.5 rounded-lg font-bold transition cursor-pointer">⚡ Demo</button>
               <button type="button" id="home-mistakes-btn" onclick="openMistakesModal('all')" class="bg-rose-900/70 hover:bg-rose-700 text-rose-200 border border-rose-500/60 px-2.5 py-1.5 rounded-lg font-bold transition cursor-pointer">📓 錯題簿 (0)</button>
               <button type="button" id="home-mp3-btn" onclick="triggerMP3Upload()" class="bg-purple-900/70 hover:bg-purple-700 text-purple-200 border border-purple-400/60 px-2.5 py-1.5 rounded-lg font-bold transition cursor-pointer">🎵 匯入本機MP3</button>
               <button type="button" id="auth-bgm-toggle-btn" onclick="toggleAuthMusic(event)" title="切換登入畫面背景音樂" class="bg-slate-800/90 hover:bg-slate-700 text-cyan-200 border border-slate-600 px-2.5 py-1.5 rounded-lg font-bold transition cursor-pointer">🔊 音樂：開</button>
@@ -750,6 +751,27 @@
             <button id="btn-practice-mistakes" onclick="startMistakePractice()" class="crazy-btn px-5 py-2.5 rounded-xl text-base uppercase">🔥 只溫錯題出車</button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- 7. DEMO PASSWORD MODAL -->
+    <div id="demo-pwd-modal" class="pointer-events-auto hidden absolute inset-0 bg-slate-950/85 backdrop-blur-md flex justify-center items-center p-4 z-50">
+      <div class="crazy-panel border-4 border-cyan-400 rounded-3xl max-w-sm w-full p-5 sm:p-6 shadow-2xl">
+        <div class="flex items-center justify-between gap-2 mb-3">
+          <h3 class="text-xl font-black text-cyan-300 tracking-wide">🔐 Demo 試玩密碼</h3>
+          <button type="button" onclick="closeDemoPwdModal()" class="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold cursor-pointer">✕</button>
+        </div>
+        <p class="text-xs text-slate-300 mb-3 leading-relaxed">請輸入專用密碼進入 Demo 試玩模式（成績不會計入排行榜及學生統計）。</p>
+        <form id="demo-pwd-form" onsubmit="handleDemoPwdSubmit(event)" class="space-y-3">
+          <div>
+            <input type="password" id="demo-pwd-input" inputmode="numeric" required autocomplete="off" placeholder="輸入專用密碼" class="crazy-input w-full rounded-xl px-4 py-2.5 text-base tracking-widest text-yellow-300">
+            <span id="demo-pwd-error" class="text-xs text-red-400 font-semibold hidden mt-1.5 block">密碼不正確，請再試一次</span>
+          </div>
+          <div class="flex gap-2 pt-1">
+            <button type="button" onclick="closeDemoPwdModal()" class="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 font-bold py-2.5 rounded-xl text-sm cursor-pointer transition">取消</button>
+            <button type="submit" id="demo-pwd-submit-btn" class="flex-1 crazy-btn py-2.5 rounded-xl text-sm uppercase cursor-pointer">確認進入</button>
+          </div>
+        </form>
       </div>
     </div>
 
@@ -4962,10 +4984,111 @@
       return !em.endsWith(SCHOOL_EMAIL_DOMAIN);
     }
 
+    function isNoRankSession() {
+      return isDemoModeSession() || Boolean(currentStudent && currentStudent.noRank);
+    }
+
+    async function callGasAuthAction(actionName, payloadObj) {
+      if (!isGasConfigured()) {
+        return { status: 'error', message: '未設定 Google Sheet 後端網址' };
+      }
+      const isHttp = window.location && (window.location.protocol === 'https:' || window.location.protocol === 'http:');
+      if (isHttp) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 10000);
+        try {
+          const res = await fetch('/api/gas', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(Object.assign({ action: actionName }, payloadObj || {})),
+            signal: ctrl.signal
+          });
+          clearTimeout(timer);
+          if (res.ok) {
+            const json = await res.json();
+            if (json && json.status) return json;
+          }
+        } catch (_) {
+          clearTimeout(timer);
+        }
+      }
+
+      const sep = GAS_WEB_APP_URL.includes('?') ? '&' : '?';
+      const qs = Object.keys(payloadObj || {})
+        .map(k => `${encodeURIComponent(k)}=${encodeURIComponent(String(payloadObj[k] == null ? '' : payloadObj[k]))}`)
+        .join('&');
+      const targetUrl = `${GAS_WEB_APP_URL}${sep}action=${encodeURIComponent(actionName)}${qs ? '&' + qs : ''}`;
+      return await fetchGasViaJsonp(targetUrl, 12000);
+    }
+
+    function openDemoPwdModal() {
+      const modal = document.getElementById('demo-pwd-modal');
+      const inp = document.getElementById('demo-pwd-input');
+      const err = document.getElementById('demo-pwd-error');
+      const btn = document.getElementById('demo-pwd-submit-btn');
+      if (err) err.classList.add('hidden');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '確認進入';
+      }
+      if (inp) inp.value = '';
+      if (modal) modal.classList.remove('hidden');
+      setTimeout(() => { if (inp) inp.focus(); }, 60);
+    }
+
+    function closeDemoPwdModal() {
+      const modal = document.getElementById('demo-pwd-modal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    async function handleDemoPwdSubmit(e) {
+      e.preventDefault();
+      const inp = document.getElementById('demo-pwd-input');
+      const errEl = document.getElementById('demo-pwd-error');
+      const btn = document.getElementById('demo-pwd-submit-btn');
+      const pwd = inp ? inp.value.trim() : '';
+      if (!pwd) return;
+
+      if (errEl) errEl.classList.add('hidden');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '驗證中...';
+      }
+
+      try {
+        const res = await callGasAuthAction('verifyDemo', { password: pwd });
+        if (res && res.valid) {
+          closeDemoPwdModal();
+          startDemoPlay();
+        } else {
+          if (errEl) {
+            errEl.textContent = '密碼不正確，請再試一次';
+            errEl.classList.remove('hidden');
+          }
+          if (inp) {
+            inp.select();
+            inp.focus();
+          }
+        }
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = '⚠️ 驗證連線失敗，請檢查網路後重試';
+          errEl.classList.remove('hidden');
+        }
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '確認進入';
+        }
+      }
+    }
+
     function startDemoPlay() {
       tryEnterMobileFullscreen();
       document.getElementById('email-error').classList.add('hidden');
-      currentStudent = { email: 'demo@guest.local', name: 'Demo', isDemo: true };
+      const nameErr = document.getElementById('name-error');
+      if (nameErr) nameErr.classList.add('hidden');
+      currentStudent = { email: 'demo@guest.local', name: 'Demo', isDemo: true, noRank: true, role: 'demo' };
       document.getElementById('auth-modal').classList.add('hidden');
       const searchEl = document.getElementById('chapter-search-input');
       if (searchEl) searchEl.value = '';
@@ -4973,39 +5096,99 @@
       initWebAudio();
     }
 
-    function handleLogin(e) {
+    async function handleLogin(e) {
       e.preventDefault();
+      const emailErrEl = document.getElementById('email-error');
+      const nameErrEl = document.getElementById('name-error');
+      const submitBtn = document.getElementById('auth-submit-btn');
       let rawEmail = document.getElementById('input-email').value.trim().toLowerCase();
-      const name = document.getElementById('input-name').value.trim();
+      const typedName = document.getElementById('input-name').value.trim();
+
+      if (emailErrEl) emailErrEl.classList.add('hidden');
+      if (nameErrEl) nameErrEl.classList.add('hidden');
 
       if (rawEmail.includes('@')) {
         if (!rawEmail.endsWith(SCHOOL_EMAIL_DOMAIN)) {
-          document.getElementById('email-error').classList.remove('hidden');
+          if (emailErrEl) {
+            emailErrEl.textContent = '請輸入有效校內電郵（只限 @lstyoungkhl.edu.hk；朋友試玩請按 Demo）';
+            emailErrEl.classList.remove('hidden');
+          }
           return;
         }
         rawEmail = rawEmail.slice(0, -SCHOOL_EMAIL_DOMAIN.length);
       }
 
       if (!rawEmail || /\s/.test(rawEmail) || rawEmail.includes('@')) {
-        document.getElementById('email-error').classList.remove('hidden');
+        if (emailErrEl) {
+          emailErrEl.textContent = '請輸入有效校內電郵（只限 @lstyoungkhl.edu.hk；朋友試玩請按 Demo）';
+          emailErrEl.classList.remove('hidden');
+        }
         return;
       }
 
       const email = rawEmail + SCHOOL_EMAIL_DOMAIN;
       document.getElementById('input-email').value = rawEmail;
-      document.getElementById('email-error').classList.add('hidden');
 
-      currentStudent = { email, name, isDemo: false };
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = '⏳ 驗證授權名單中...';
+      }
+
       try {
-        localStorage.setItem(LAST_STUDENT_STORAGE_KEY, JSON.stringify({ prefix: rawEmail, name: name }));
-      } catch (_) {}
+        const res = await callGasAuthAction('verifyStudent', { email });
+        if (!res || res.status === 'error') {
+          if (emailErrEl) {
+            emailErrEl.textContent = `⚠️ 名單驗證失敗（${(res && res.message) || '連線異常'}），請稍後重試`;
+            emailErrEl.classList.remove('hidden');
+          }
+          return;
+        }
+        if (!res.allowed) {
+          if (emailErrEl) {
+            emailErrEl.textContent = res.message || '此電郵不在授權名單內，無法登入（試玩請按 Demo）';
+            emailErrEl.classList.remove('hidden');
+          }
+          return;
+        }
 
-      tryEnterMobileFullscreen();
-      document.getElementById('auth-modal').classList.add('hidden');
-      const searchEl = document.getElementById('chapter-search-input');
-      if (searchEl) searchEl.value = '';
-      showChapterSelection();
-      initWebAudio();
+        const officialName = String(res.name || '').trim();
+        const finalName = officialName || typedName;
+        if (!finalName) {
+          if (nameErrEl) nameErrEl.classList.remove('hidden');
+          document.getElementById('input-name').focus();
+          return;
+        }
+
+        // 自動套入 Google Sheet 名單姓名
+        document.getElementById('input-name').value = finalName;
+        currentStudent = {
+          email,
+          name: finalName,
+          isDemo: false,
+          noRank: Boolean(res.noRank),
+          role: res.role || 'student'
+        };
+        try {
+          localStorage.setItem(LAST_STUDENT_STORAGE_KEY, JSON.stringify({ prefix: rawEmail, name: finalName }));
+        } catch (_) {}
+
+        tryEnterMobileFullscreen();
+        document.getElementById('auth-modal').classList.add('hidden');
+        const searchEl = document.getElementById('chapter-search-input');
+        if (searchEl) searchEl.value = '';
+        showChapterSelection();
+        initWebAudio();
+      } catch (err) {
+        if (emailErrEl) {
+          emailErrEl.textContent = '⚠️ 無法連線核對學生名單，請檢查網路後重試';
+          emailErrEl.classList.remove('hidden');
+        }
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'START GAME 踩油門出發 🚖💨';
+        }
+      }
     }
 
     function backToAuthFromChapter() {
@@ -5134,7 +5317,13 @@
       const searchInput = document.getElementById('chapter-search-input');
       const demoBanner = document.getElementById('chapter-demo-banner');
       if (demoBanner) {
-        demoBanner.classList.toggle('hidden', !isDemoModeSession());
+        const noRank = isNoRankSession();
+        demoBanner.classList.toggle('hidden', !noRank);
+        if (noRank) {
+          demoBanner.textContent = (!isDemoModeSession() && currentStudent && currentStudent.noRank)
+            ? `👨‍🏫 老師模式進行中（${currentStudent.name}｜不上榜・不計入學生統計）`
+            : '⚡ Demo 模式進行中（成績不會計入排行榜及老師統計）';
+        }
       }
 
       const keyword = String(
@@ -5637,15 +5826,20 @@
       spawnEndgameConfetti();
       playEndgameFanfare();
       updateMistakeBadges();
-      const isDemo = isDemoModeSession();
+      const noRank = isNoRankSession();
       const endDemoNotice = document.getElementById('end-demo-notice');
       if (endDemoNotice) {
-        endDemoNotice.classList.toggle('hidden', !isDemo);
+        endDemoNotice.classList.toggle('hidden', !noRank);
+        if (noRank) {
+          endDemoNotice.textContent = (!isDemoModeSession() && currentStudent && currentStudent.noRank)
+            ? `👨‍🏫 老師不上榜模式（${currentStudent.name}）：本局成績不會計入排行榜及學生統計`
+            : '⚡ Demo 模式：本局成績不會計入排行榜及老師統計';
+        }
       }
-      if (!isDemo && selectedChapterKey !== '__mistakes__') {
+      if (!noRank && selectedChapterKey !== '__mistakes__') {
         saveLocalLeaderboardEntry();
       }
-      if (!isDemo) {
+      if (!noRank) {
         submitScoreToGAS();
       }
     }
@@ -5920,7 +6114,7 @@
     }
 
     function saveLocalLeaderboardEntry() {
-      if (isDemoModeSession() || selectedChapterKey === '__mistakes__') return;
+      if (isNoRankSession() || selectedChapterKey === '__mistakes__') return;
       const chObj = questionBank[selectedChapterKey] || {};
       const chShort = chObj.shortTitle || chObj.title || selectedChapterKey;
       const list = loadLeaderboardData();
@@ -6123,7 +6317,7 @@
     }
 
     async function submitScoreToGAS() {
-      if (isDemoModeSession() || !isGasConfigured()) {
+      if (isNoRankSession() || !isGasConfigured()) {
         return;
       }
 

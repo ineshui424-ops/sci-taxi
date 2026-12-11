@@ -1,7 +1,14 @@
-const GAS_URL = "https://script.google.com/macros/s/AKfycbzOBz0DlCqKDZk7KPl9KxQTetdD62M1jHIgwMiL51_qlCgJ7iF9OyLsrRbLacOEqvSLXQ/exec";
+const GAS_URL = process.env.GAS_WEB_APP_URL || "https://script.google.com/macros/s/AKfycbwJUQ5iXgDUY65AgPUnC_ns-WwmyO1tQNV3o1O6a3_Jtv9YEkt1QzH3uz_KBXZ64mF7FQ/exec";
 
 module.exports = async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, max-age=0');
+
+  if (!GAS_URL || GAS_URL === 'YOUR_GAS_URL_HERE' || !GAS_URL.startsWith('http')) {
+    return res.status(500).json({
+      status: 'error',
+      message: 'GAS_URL not configured yet (please update api/gas.js or set GAS_WEB_APP_URL env var)'
+    });
+  }
 
   try {
     if (req.method === 'POST') {
